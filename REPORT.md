@@ -1,44 +1,41 @@
-# Report, lab 34
+# Report, lab 33
 
-**Name:** Sobar Danil
-**Group:** PO 25-Z
+**Name: Sobar Danil**
+**Group: PO 25-Z**
 
-## Links
+## PR
 
-- My `deploy` PR:
-- My live address:
-- `/health` on Render, the whole answer:
+- My `redis` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab33-Danil-ai-sys/pull/1
 
-## The first deploy
+## Cache in /docs or Bruno
 
-Which lab's code did you bring (33, 32, 31 or 29)?
+| # | Request | Status | X-Cache |
+|---|---|---|---|
+| 1 | `GET` one item | 200 | MISS |
+| 2 | The same again | 200 | HIT |
+| 3 | `PATCH` that item | 200 | none |
+| 4 | `GET` it again | 200 | MISS |
+| 5 | After 60 s with no requests, `GET` it again | 200 | MISS |
 
-33.
+Why is line 4 not a HIT? One sentence.
 
-Copy the two log lines where Alembic created your tables on Render:
+`PATCH` calls `forget`, which deletes the cached copy, so the next `GET` reads the database again.
 
-Did the first deploy fail? If yes: the error line from the log, and what you changed. If not, write "no".
+## On Render
 
-## From a phone
-
-| # | What | Status |
-|---|---|---|
-| 1 | `POST` sign up from your phone | |
-| 2 | Log in with **Authorize** | |
-| 3 | A new item | |
-| 4 | A classmate made an action on your item (their login) | |
-| 5 | `/health` after 15 minutes without requests: how many seconds? | |
+- My `/health` address and its answer: https://lab33-api-64ma.onrender.com/health → `{"status":"ok","redis":"ok"}`
+- `X-Cache` on the second GET of an item on Render: HIT
 
 ## Questions
 
-Why does the app on Render use the Internal Database URL and not the External one? One sentence.
+Name one place in your code that changes an item or its actions and must call `forget`. What would users see if you forgot it there?
 
-The app and the database are both inside Render in the same region, so the Internal URL is faster and the traffic does not go over the public internet.
+The WebSocket room in `app/routers/live.py` saves a new bid and must call `forget(lot_id)`. Without it, `GET /lots/{id}/bids` would show the old list without that bid for up to 60 seconds.
 
-You pushed the `Live:` line. How did you know, without the Render dashboard, that the new code was online? One sentence.
+Lab 32, run D: with 4 processes, how many failed logins per minute could a bot try before this lab, and how many now? Why? Two sentences.
 
-`/health` showed a new `commit` value, the first 7 characters of my last commit on GitHub.
+Before this lab a bot could try up to 20 passwords per minute for one name from one address, because each of the 4 processes counted 5 in its own memory. Now it can try about 5, because all processes read and write the same counter in Redis.
 
-A classmate uploaded an avatar yesterday; today it is gone, but their user and items are still there. Why? Two sentences.
+Free Redis on Render loses everything on a restart. Why is that fine for this lab, and what must never be stored only there? Two sentences.
 
-Avatars are files in `uploads/`, and the disk of a free Render service is emptied on every deploy or restart. Users and items are rows in Postgres, a separate server that keeps its data.
+The cache fills again from the database and the limit counters simply start from zero, so nothing important is lost. Users, lots, bids, password hashes and refresh tokens must never be stored only in Redis.

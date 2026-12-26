@@ -18,150 +18,239 @@ Docs: `/docs`. API addresses start with `/api/v1`; the old ones without the pref
 
 `GET /lots/{id}` and `GET /lots/{id}/bids` are cached in Redis for 60 s (`X-Cache: HIT` or `MISS`). Rate limits are kept in Redis too. Without `REDIS_URL` the app uses fakeredis.
 
-<!-- lab 34 instructions below -->
+<!-- lab 33 instructions below -->
 
 ---
 
-# Lab 34: Your API on Render
+# Lab 33: Redis cache and shared limits
 
-Today, in class. Deadline: **Thu 10.12, 23:59**. In lab 35 the same Render service moves to the lab 35 repository.
+Homework. Deadline: **Fri 11.12, 23:59**. Do labs 31 and 32 first.
 
-Until now your API lived on `127.0.0.1`: only your own computer could open it. Today it gets a real address, `https://<name>.onrender.com`, that works from any phone. On Render it runs on Linux, with a real Postgres database instead of the SQLite file.
+Redis is a server that keeps keys and values in memory. Two jobs for it here. A **cache**: the answer to a popular GET is kept in Redis for 60 seconds, so the database is not asked again. And **shared counters**: in lab 32 you saw that with 4 processes each one has its own `login_limiter`. In Redis, all processes see the same counts.
 
-| Part | What | Min |
-|---|---|---|
-| 0 | Bring your code | 5 |
-| A | Ready for Postgres | 20 |
-| B | `/health` says which code runs | 5 |
-| C | Merge into `main` | 5 |
-| D | A Postgres database on Render | 10 |
-| E | The web service | 20 |
-| F | Try it from your phone | 10 |
+On your PC there is no Redis server, and you do not need one: `fakeredis` is a Redis that lives inside your Python process. On Render you use a real one.
 
-## 0. Bring your code (5 min)
+## 0. Bring your lab 32 code here (5 min)
 
 - [ ] Clone this repository.
-- [ ] Copy from the newest lab you finished (33, 32, 31 or 29): `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`. From lab 32 or 33 also `locustfile.py` and `results/`.
+- [ ] Copy from your lab 32 folder: `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`, `locustfile.py`, `results/`.
 - [ ] Do not copy `tests/`, `bench.py`, `conftest.py`, `make_admin.py`, `.gitignore`, `uploads/`, `.git`, `.venv` or `.db` files.
-- [ ] Copy the top part of that lab's README over the first 3 lines of this one.
-- [ ] `pytest`: everything passes. This repository has the tests of labs 20 to 29 and the new `test_17_deploy.py`; only test_17 fails now.
-- [ ] `git add .`, `git commit -m "Lab NN code"` (your lab number), `git push`. Then `git switch -c deploy`.
+- [ ] Copy the top part of your lab 32 README over the first 3 lines of this one.
+- [ ] Add two lines to `requirements.txt`: `redis` and `fakeredis`. Then `pip install -r requirements.txt`.
+- [ ] `git add .`, `git commit -m "Lab 32 code"`, `git push`. Then `git switch -c redis`.
 
-## Part A. Ready for Postgres (20 min)
+The examples are for the auction: `lots` and `bids`. Use your words from `service.py`. The tests look for the keys `<ITEMS>:<id>` and `<ITEMS>:<id>:<ACTIONS>`, for example `polls:7` and `polls:7:votes`.
 
-SQLite is one file next to your code. On Render the code and the database live on different machines, so the database is a server: Postgres. SQLAlchemy and Alembic talk to both; your models and migrations stay as they are. Only the address and the driver change.
+## Part A. Connect (15 min)
 
-- [ ] Add one line to `requirements.txt`: `psycopg[binary]`. Then `pip install -r requirements.txt`.
-
-- [ ] Render gives the address as `postgresql://user:password@host/name`. SQLAlchemy needs the driver name in it: `postgresql+psycopg://...`. In `app/config.py`, inside `class Settings`, after the fields:
+- [ ] In `app/config.py` (and in `.env.example`: `REDIS_URL=` and `CACHE_SECONDS=60`):
 
 ```python
-from pydantic import field_validator
-
-
-    @field_validator("database_url")
-    @classmethod
-    def use_psycopg(cls, url: str) -> str:
-        """Render gives postgresql://... SQLAlchemy needs the driver name in it to use psycopg."""
-        for start in ("postgres://", "postgresql://"):
-            if url.startswith(start):
-                return "postgresql+psycopg://" + url.removeprefix(start)
-        return url
+    redis_url: str = ""                   # empty: fakeredis inside the process
+    cache_seconds: int = 60               # how long a cached answer lives
 ```
 
-(The import goes at the top of the file, the method inside the class.)
-
-- [ ] In `app/database.py`:
+- [ ] Make a new file `app/cache.py`:
 
 ```python
-engine = create_engine(settings.database_url, pool_pre_ping=True)   # check a connection before using it
+"""One Redis client for the whole app.
+
+REDIS_URL set (on Render): a real Redis server, shared by every process.
+REDIS_URL empty (your PC, the tests): fakeredis, a Redis that lives inside this Python process.
+"""
+import redis
+
+from app.config import settings
+
+
+def connect() -> redis.Redis:
+    if settings.redis_url:
+        return redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    from fakeredis import FakeRedis
+
+    return FakeRedis(decode_responses=True)
+
+
+cache = connect()
 ```
 
-- [ ] Make a file `.python-version` next to `requirements.txt` with one line: `3.14`. Render reads it and uses the same Python as you.
-
-- [ ] `pytest tests/test_17_deploy.py -k "psycopg or driver or sqlite or checks or python"`: 6 passed
-
-> **Почему SQLAlchemy не нужно переписывать.** Модели, `select(...)` и миграции Alembic не знают, какая база под ними. Это знает только адрес. `sqlite:///auction.db` значит «файл рядом», `postgresql+psycopg://...` значит «сервер Postgres через драйвер psycopg». Поменяли адрес в `.env`, и тот же код работает с другой базой.
->
-> **Зачем `pool_pre_ping`.** Бесплатный Postgres закрывает соединения, которые долго молчат. Без этой настройки первый запрос после паузы получает 500. С ней SQLAlchemy сначала проверяет соединение и, если оно умерло, открывает новое.
-
-## Part B. /health says which code runs (5 min)
-
-Render tells your app which commit it runs, in the variable `RENDER_GIT_COMMIT`. Put it into `/health`: then you see at once whether your last push is online.
-
-- [ ] In `app/main.py`, `import os` at the top, and add `"commit"` to what `/health` returns. For example, from lab 33:
+- [ ] In `app/main.py`, `/health` reports Redis too:
 
 ```python
-    return {"status": "ok", "redis": redis_state, "commit": os.environ.get("RENDER_GIT_COMMIT", "local")[:7]}
+import redis
+
+from app.cache import cache
+
+
+@app.get("/health", tags=["health"])
+def health() -> dict:
+    """200 while the server runs. `redis` says if the cache answers. Render and uptime checkers call it."""
+    try:
+        cache.ping()
+        redis_state = "ok"
+    except redis.RedisError:
+        redis_state = "down"
+    return {"status": "ok", "redis": redis_state}
 ```
 
-From lab 29, 31 or 32 there is no `redis` field: `{"status": "ok", "commit": ...}`.
+- [ ] `pytest tests/test_16_redis.py -k "answers or health"`: 2 passed
 
-- [ ] `pytest tests/test_17_deploy.py -k health`: 2 passed
+> **`decode_responses=True`.** Redis хранит байты. С этим флагом клиент сам превращает их в строки `str`, и не нужно писать `.decode()` после каждого `get`.
 
-## Part C. Merge into main (5 min)
+## Part B. Cache one item (20 min)
 
-Render will deploy the `main` branch.
+- [ ] In your items router (`app/routers/lots.py` for the auction):
 
-- [ ] `git add .`, `git commit -m "Ready for Render"`, `git push -u origin deploy`.
-- [ ] On GitHub: open a PR from `deploy`, read your own **Files changed**, merge.
-- [ ] `git switch main`, `git pull`.
+```python
+from fastapi import Response
 
-## Part D. A Postgres database on Render (10 min)
+from app.cache import cache
+from app.config import settings
 
-- [ ] Open https://render.com, **Get Started**, sign up with **GitHub** (the account that is in kilc-po25).
-- [ ] **New**, **Postgres**. Name: `<your name>-db`. Region: **Frankfurt**. Plan: **Free**. Create. It takes a minute or two.
-- [ ] On its page, under **Connections**, copy the **Internal Database URL**. Keep this tab open.
 
-> **Internal и External.** Internal URL работает только внутри Render, между вашими сервисами в одном регионе. Ваш API будет ходить в базу по нему: быстрее и закрыто от интернета. External URL нужен, только чтобы подключиться к базе со своего компьютера. Поэтому база и сервис в одном регионе: Frankfurt.
+@router.get("/{lot_id}", response_model=LotOut, responses={404: {"description": "No lot with this id"}})
+def get_lot(lot_id: int, session: SessionDep, response: Response):
+    """One lot. Cached for 60 s; the `X-Cache` header says HIT or MISS."""
+    key = f"lots:{lot_id}"
+    cached = cache.get(key)
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return LotOut.model_validate_json(cached)
+    lot = lot_out(find_lot(session, lot_id))
+    cache.set(key, lot.model_dump_json(), ex=settings.cache_seconds)
+    response.headers["X-Cache"] = "MISS"
+    return lot
+```
+
+- [ ] `pytest tests/test_16_redis.py -k "item_ or database or 404"`: 4 passed. Old tests that change an item fail until part C: they read the stale copy.
+
+> **Как это работает.** Сначала спрашиваем Redis. Есть ответ (HIT): отдаём его, базу не трогаем вообще, тест `test_hit_does_not_touch_the_database` это проверяет. Нет ответа (MISS): читаем базу, кладём ответ в Redis на 60 секунд и отдаём. Это называется cache-aside.
 >
-> **В адресе базы есть пароль.** Это секрет, как `SECRET_KEY`. Он живёт только в настройках Render и в вашем `.env`, никогда в git и не в чате группы.
-
-## Part E. The web service (20 min)
-
-- [ ] **New**, **Web Service**. Source: **GitHub**. Choose `kilc-po25/backend-lab34-<your login>`. Not in the list? **Configure GitHub**, then ask the teacher.
-- [ ] Fill in:
-
-| Field | Value |
-|---|---|
-| Name | your service name, it becomes the address: `<name>.onrender.com` |
-| Language | Python 3 |
-| Branch | `main` |
-| Region | Frankfurt (the same as the database) |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1` |
-| Instance Type | Free |
-
-- [ ] **Environment Variables**, add:
-  - `DATABASE_URL`: the Internal Database URL from part D
-  - `SECRET_KEY`: a new one, not the one from your `.env`. Make it: `python -c "import secrets; print(secrets.token_urlsafe(32))"`
-  - `REDIS_URL`: only if you did lab 33 part F: your Key Value internal URL. Otherwise do not add it.
-- [ ] **Advanced**, **Health Check Path**: `/health`.
-- [ ] **Deploy Web Service**. Watch the log. You should see `Running upgrade  -> ...` lines from Alembic, then `Uvicorn running on http://0.0.0.0:10000`, then **Your service is live**.
-- [ ] Open `https://<name>.onrender.com/health`. `commit` must be the first 7 characters of your last commit on GitHub.
-- [ ] Add a line to the top part of this README: `Live: https://<name>.onrender.com`. Commit, push. Render deploys again by itself; when it is live, `/health` shows the new commit.
-
-> **Что значит Start Command.** Две команды через `&&`: вторая запускается, только если первая прошла. Сначала Alembic создаёт таблицы в пустой базе Postgres (и при каждом следующем деплое добавляет новые миграции), потом стартует сервер. Если миграция упала, сервер не запускается, и Render оставляет работать старую версию.
+> **Почему `ex=60`.** Ключ с временем жизни (TTL) Redis удалит сам. Даже если вы где-то забыли сбросить кэш, неверный ответ проживёт не дольше минуты.
 >
-> **`--host 0.0.0.0`.** `127.0.0.1` слушает только сам компьютер. `0.0.0.0` значит «принимать запросы снаружи». **`--port $PORT`**: порт выбирает Render (10000), а не вы. **`--workers 1`**: на бесплатном сервере мало памяти, и список WebSocket-подключений из lab 19 живёт в памяти одного процесса.
+> **404 не кэшируем.** `find_lot` бросает исключение до `cache.set`, поэтому в кэш попадают только настоящие лоты.
+
+## Part C. Forget on change (15 min)
+
+A cached answer is a copy. When the item changes, the copy is wrong. Delete it, and the next GET reads the database again.
+
+- [ ] In the same router, a helper:
+
+```python
+def forget(lot_id: int) -> None:
+    """The lot changed: drop its cached answers. The next GET reads the database again."""
+    cache.delete(f"lots:{lot_id}", f"lots:{lot_id}:bids")
+```
+
+- [ ] Call `forget(lot_id)` after `session.commit()` in PATCH, in DELETE and in the POST that makes an action.
+
+- [ ] `pytest tests/test_16_redis.py -k "forgets"`: 4 passed. The WebSocket test passes for now because the list is not cached yet; it starts to matter in part D.
+
+> **Самая трудная часть кэша.** Не положить в кэш, а вовремя удалить. Каждое место, где данные меняются, должно сбросить кэш. Забыли одно, и пользователи 60 секунд видят старое.
+
+## Part D. Cache the list of actions (15 min)
+
+- [ ] The list route, the same way. A list is not one model, so use `json`:
+
+```python
+import json
+
+
+@router.get("/{lot_id}/bids", response_model=list[BidOut], responses={404: {"description": "No lot with this id"}})
+def list_bids(lot_id: int, session: SessionDep, response: Response):
+    """Bids on a lot, oldest first. Cached like the lot."""
+    key = f"lots:{lot_id}:bids"
+    cached = cache.get(key)
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return json.loads(cached)
+    find_lot(session, lot_id)
+    stmt = select(Bid).options(selectinload(Bid.author)).where(Bid.lot_id == lot_id).order_by(Bid.id)
+    bids = [bid_out(bid).model_dump() for bid in session.scalars(stmt)]
+    cache.set(key, json.dumps(bids), ex=settings.cache_seconds)
+    response.headers["X-Cache"] = "MISS"
+    return bids
+```
+
+- [ ] Run `pytest tests/test_16_redis.py -k "websocket"`. It fails: an action from the WebSocket room does not forget the list. Fix it: in `app/routers/ws.py`, `from app.routers.lots import forget`, and call `forget(lot_id)` after the commit there too.
+
+- [ ] `pytest tests/test_16_redis.py -k "actions or forgets"`: 5 passed
+
+## Part E. Limits in Redis (20 min)
+
+- [ ] Replace `app/limits.py`. The class keeps its three methods, so `auth.py` and `deps.py` do not change:
+
+```python
+"""Rate limits kept in Redis, so every server process sees the same counts."""
+import math
+import time
+from uuid import uuid4
+
+from app.cache import cache
+from app.config import settings
+
+
+class RateLimiter:
+    """At most `times` hits for one key in any `seconds` window.
+
+    Each key is a sorted set in Redis: members are hits, scores are their times.
+    """
+
+    def __init__(self, times: int, seconds: float, name: str = "default"):
+        self.times = times
+        self.seconds = seconds
+        self.name = name
+
+    def _key(self, key: str) -> str:
+        return f"limit:{self.name}:{key}"
+
+    def wait(self, key: str) -> int:
+        """0 if the key may go on, else how many seconds to wait."""
+        k, now = self._key(key), time.time()
+        cache.zremrangebyscore(k, 0, now - self.seconds)          # forget hits older than the window
+        if cache.zcard(k) < self.times:
+            return 0
+        oldest = cache.zrange(k, 0, 0, withscores=True)[0][1]
+        return math.ceil(oldest + self.seconds - now)
+
+    def hit(self, key: str) -> None:
+        k = self._key(key)
+        cache.zadd(k, {uuid4().hex: time.time()})
+        cache.pexpire(k, math.ceil(self.seconds * 1000))          # Redis deletes the key when nobody hits it
+
+    def reset(self, key: str) -> None:
+        cache.delete(self._key(key))
+
+
+login_limiter = RateLimiter(settings.login_attempts, 60, name="login")
+action_limiter = RateLimiter(settings.actions_per_minute, 60, name="action")
+```
+
+- [ ] `pytest tests/test_16_redis.py`: 14 passed
+- [ ] `pytest`: everything passes, the lab 29 limit tests too
+
+> **Что поменялось.** Раньше очередь времён лежала в словаре Python, теперь в Redis: отсортированное множество (sorted set), где оценка каждого элемента это время. `zremrangebyscore` выбрасывает старые, `zcard` считает оставшиеся. Логика та же, что в lab 29, но память общая для всех процессов и не пропадает при перезапуске сервера.
 >
-> **Deploy failed?** Читайте лог снизу вверх, до первой строки `Error`. Чаще всего: `ModuleNotFoundError` (пакета нет в `requirements.txt`), `SECRET_KEY field required` (не добавили переменную), `alembic ... failed` (миграция работает в SQLite, но не в Postgres: покажите учителю).
+> **`time.time()`, а не `time.monotonic()`.** `monotonic` у каждого процесса свой, сравнивать их между процессами нельзя. Время на часах одно на всех.
 
-## Part F. Try it from your phone (10 min)
+## Part F. A real Redis on Render (15 min)
 
-- [ ] Open `https://<name>.onrender.com/docs` on your phone. Sign up, log in with **Authorize**, make an item, make an action.
-- [ ] Give your address to a classmate. They sign up on your API and make an action on your item.
-- [ ] Wait 15 minutes without requests (start lab 35 meanwhile), then open `/health` again and time the answer.
-- [ ] `pytest`: everything passes.
+Your API from this week's lessons is on Render. Give it a real Redis:
 
-> **Бесплатный Render, что важно знать.**
-> - Сервис засыпает после 15 минут без запросов. Первый запрос после сна ждёт около минуты. Перед защитой откройте свой адрес заранее.
-> - Диск не сохраняется: после каждого деплоя папка `uploads/` пустая, аватары пропадают. Записи в Postgres остаются.
-> - Бесплатная база живёт 30 дней, потом Render её удаляет. Для защиты в пятницу этого хватит.
-> - `SECRET_KEY` на Render другой, поэтому токены с вашего компьютера там не работают. Так и должно быть.
+- [ ] Render dashboard: **New**, **Key Value**. Plan **Free**, the same region as your web service. Create it.
+- [ ] On its page, copy the **Internal** URL (`redis://red-...:6379`). Internal: only your Render services can reach it, nobody on the internet.
+- [ ] Your web service, **Environment**: add `REDIS_URL` with that URL. Save; Render redeploys.
+- [ ] Merge this lab into the branch Render deploys. Open `https://<your-app>.onrender.com/health`: `"redis": "ok"`.
+- [ ] Open one item twice in Bruno and look at the `X-Cache` header.
 
-## Hand in by Thu 10.12, 23:59
+> **Бесплатный Redis на Render** хранит данные только в памяти: перезапуск стирает всё. Для кэша и счётчиков это не страшно: кэш заполнится заново, счётчики начнут с нуля. Хранить там то, что нельзя потерять, нельзя.
+
+## Part G, optional. Locust again
+
+- [ ] Run A from lab 32 again (`Visitor`, 50 users), `--csv results/e`. Compare `/[id]` lines with run A in `REPORT.md`.
+
+## Hand in by Fri 11.12, 23:59
 
 - [ ] `REPORT.md` filled in
 - [ ] `pytest`: everything passes
-- [ ] The `Live:` line in the top part of this README, and the address answers
+- [ ] Commit, push, open a PR from `redis`, read your own **Files changed**, merge
