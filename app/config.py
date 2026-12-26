@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +18,15 @@ class Settings(BaseSettings):
 
     redis_url: str = ""                   # empty: fakeredis inside the process
     cache_seconds: int = 60               # how long a cached answer lives
+
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg(cls, url: str) -> str:
+        """Render gives postgresql://... SQLAlchemy needs the driver name in it to use psycopg."""
+        for start in ("postgres://", "postgresql://"):
+            if url.startswith(start):
+                return "postgresql+psycopg://" + url.removeprefix(start)
+        return url
 
 
 settings = Settings()
