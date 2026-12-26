@@ -5,7 +5,7 @@
 
 ## Links
 
-- My `deploy` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab34-Danil-ai-sys/pull/1
+- My `deploy` PR:
 - My live address:
 - `/health` on Render, the whole answer:
 
