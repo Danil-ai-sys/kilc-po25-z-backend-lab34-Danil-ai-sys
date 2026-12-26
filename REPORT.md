@@ -1,11 +1,11 @@
 # Report, lab 34
 
-**Name:** Sobar Danil
-**Group:** PO 25-Z
+**Name: Sobar Danil**
+**Group: PO 25-Z**
 
 ## Links
 
-- My `deploy` PR: 
+- My `deploy` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab34-Danil-ai-sys/pull/1
 - My live address: https://danil-lab34-api.onrender.com
 - `/health` on Render, the whole answer: `{"status":"ok","redis":"ok","commit":"da999d1"}`
 
